@@ -16,15 +16,26 @@ cut -f1 tss_windows.txt | tail -n +2 | sort -u | grep -Fxf bp_chroms.txt > chrom
 while read c; do
   { cat hdr.txt; awk -F'\t' -v c="$c" 'NR>1 && $1==c' tss_windows.txt; } > intermediate/mapsv_chr/win_$c.txt
 done < chroms.txt
+# mapsv.R fails ("invalid argument to unary operator") when a chromosome has no SV-gene pair lying wholly
+# inside a gene body (merged1[-remove, ] with remove = NULL); there is then nothing to remove, so the
+# chromosome is rerun with --ingene 0, which gives the same pairs. Recorded in mapsv_ingene0.txt.
 run_chr() {
   c=$1
-  Rscript $H/R/mapsv.R -r intermediate/mapsv_chr/win_$c.txt -i $IN/sample_ids.txt -b $IN/bedpe/ \
-    -w intermediate/mapsv_chr/out_$c/ -x C$c > logs/mapsv_$c.log 2>&1 || echo "$c" >> mapsv_failed.txt
+  args="-r intermediate/mapsv_chr/win_$c.txt -i $IN/sample_ids.txt -b $IN/bedpe/ -w intermediate/mapsv_chr/out_$c/ -x C$c"
+  if ! Rscript $H/R/mapsv.R $args > logs/mapsv_$c.log 2>&1; then
+    if grep -q "Removing gene body SVs" logs/mapsv_$c.log && grep -q "invalid argument to unary operator" logs/mapsv_$c.log; then
+      echo "$c" >> mapsv_ingene0.txt
+      Rscript $H/R/mapsv.R $args --ingene 0 > logs/mapsv_${c}_ingene0.log 2>&1 || echo "$c" >> mapsv_failed.txt
+    else
+      echo "$c" >> mapsv_failed.txt
+    fi
+  fi
 }
 export -f run_chr; export H IN
-: > mapsv_failed.txt
+: > mapsv_failed.txt; : > mapsv_ingene0.txt
 xargs -a chroms.txt -P $T -I{} bash -c 'run_chr {}'
 Rscript $(dirname $0)/stack_mapsv.R chroms.txt mapsv_failed.txt $IN/sample_ids.txt intermediate/DAT.sv_mapped_filtered_numSV.txt
 Rscript $H/R/quantNorm.R -e $IN/exp.txt -w intermediate/ -i $IN/sample_ids.txt > logs/quantNorm.log 2>&1
 Rscript $H/R/normal_score.R -e intermediate/DAT.exp_quant.txt -w intermediate/ > logs/normal_score.log 2>&1
+cp mapsv_ingene0.txt logs/
 test -s intermediate/DAT.exp.Rdata
