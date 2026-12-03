@@ -8,7 +8,7 @@
 set -euo pipefail
 H=$1; ANNOT=$2; IN=$3; T=${4:-4}
 mkdir -p intermediate/mapsv_chr logs
-Rscript $H/R/calc_wind.R -r $ANNOT -w tss_windows.txt > logs/calc_wind.log 2>&1
+Rscript $H/R/calc_wind.R -r $ANNOT -w tss_windows.txt > logs/calc_wind.log 2>&1 || { tail -n 30 logs/calc_wind.log >&2; exit 1; }
 # one window file per chromosome that has breakpoints in at least one donor
 awk -F'\t' 'FNR>1{print $1; print $4}' $IN/bedpe/*.bedpe | sort -u > bp_chroms.txt
 head -1 tss_windows.txt > hdr.txt
@@ -35,7 +35,8 @@ export -f run_chr; export H IN
 : > mapsv_failed.txt; : > mapsv_ingene0.txt
 xargs -a chroms.txt -P $T -I{} bash -c 'run_chr {}'
 Rscript $(dirname $0)/stack_mapsv.R chroms.txt mapsv_failed.txt $IN/sample_ids.txt intermediate/DAT.sv_mapped_filtered_numSV.txt
-Rscript $H/R/quantNorm.R -e $IN/exp.txt -w intermediate/ -i $IN/sample_ids.txt > logs/quantNorm.log 2>&1
-Rscript $H/R/normal_score.R -e intermediate/DAT.exp_quant.txt -w intermediate/ > logs/normal_score.log 2>&1
+logrun() { local n=$1; shift; "$@" > logs/$n.log 2>&1 || { echo "== $n failed" >&2; tail -n 30 logs/$n.log >&2; exit 1; }; }
+logrun quantNorm Rscript $H/R/quantNorm.R -e $IN/exp.txt -w intermediate/ -i $IN/sample_ids.txt
+logrun normal_score Rscript $H/R/normal_score.R -e intermediate/DAT.exp_quant.txt -w intermediate/
 cp mapsv_ingene0.txt logs/
 test -s intermediate/DAT.exp.Rdata
