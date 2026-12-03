@@ -16,7 +16,7 @@ nextflow.enable.dsl = 2
 process FETCH_HYENA {
     container params.container
     cpus 1; memory '4 GB'; time '1h'
-    storeDir "${params.store}/hyena_${params.hyena_commit.take(7)}"
+    storeDir "${params.store}/hyena_${params.hyena_commit.take(7)}_v2"
     output:
     path 'hyena', emit: dir
     path 'Rlib', emit: rlib
@@ -33,6 +33,15 @@ process FETCH_HYENA {
     sha256sum hyena/R/*.R hyena/R_fast/HYENA.R hyena/ref/* > hyena/sha256.txt
     wget -q -O RMThreshold.tar.gz ${params.cran}/src/contrib/RMThreshold_1.1.tar.gz
     mkdir Rlib && R CMD INSTALL -l Rlib RMThreshold.tar.gz
+    # preprocessCore from conda dies with "pthread_create() is 22" in AWS Batch containers; rebuild the same
+    # version from source without threading (same algorithm, single thread)
+    V=\$(Rscript -e 'cat(as.character(packageVersion("preprocessCore")))')
+    for u in ${params.bioc}/3.18/bioc/src/contrib/preprocessCore_\$V.tar.gz ${params.bioc}/3.17/bioc/src/contrib/preprocessCore_\$V.tar.gz \
+             ${params.bioc}/3.18/bioc/src/contrib/Archive/preprocessCore/preprocessCore_\$V.tar.gz; do
+      wget -q -O preprocessCore.tar.gz \$u && break
+    done
+    R CMD INSTALL --configure-args="--disable-threading" -l Rlib preprocessCore.tar.gz
+    R_LIBS=\$PWD/Rlib Rscript -e 'library(preprocessCore); stopifnot(grepl("Rlib", find.package("preprocessCore"))); m <- matrix(c(5,2,3,4,1,6,7,9,8), 3); print(normalize.quantiles(m))'
     R_LIBS=\$PWD/Rlib Rscript -e 'library(RMThreshold); library(preprocessCore); library(EDASeq); library(MatrixGenerics); library(tidyr); library(dplyr); library(GenomicRanges)'
     """
 }
