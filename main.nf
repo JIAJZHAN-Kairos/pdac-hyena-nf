@@ -16,7 +16,7 @@ nextflow.enable.dsl = 2
 process FETCH_HYENA {
     container params.container
     cpus 1; memory '4 GB'; time '1h'
-    storeDir "${params.store}/hyena_${params.hyena_commit.take(7)}_v2"
+    storeDir "${params.store}/hyena_${params.hyena_commit.take(7)}_v3"
     output:
     path 'hyena', emit: dir
     path 'Rlib', emit: rlib
@@ -182,7 +182,8 @@ process VERIFY_PATCH {
     ( cd orig && hyena_task.sh \$PWD/../${hyena}/R \$PWD/../${setup} \$PWD/../${inputs} ${params.verify_npc} 0 1 1 global ${flags} )
     ( cd fast && hyena_task.sh \$PWD/../${hyena}/R_fast \$PWD/../${setup} \$PWD/../${inputs} ${params.verify_npc} 0 1 1 global ${flags} )
     a=\$(ls orig/out/*_posEstimate.txt); b=\$(ls fast/out/*_posEstimate.txt)
-    if cmp -s "\$a" "\$b"; then r=identical; else r=DIFFERENT; fi
+    an=\$(ls orig/out/*_negEstimate.txt); bn=\$(ls fast/out/*_negEstimate.txt)
+    if cmp -s "\$a" "\$b" && cmp -s "\$an" "\$bn"; then r=identical; else r=DIFFERENT; fi
     printf "arm\\tnpc\\tgenes\\tresult\\n${arm}\\t${params.verify_npc}\\t%s\\t%s\\n" \$((\$(wc -l < "\$a") - 1)) \$r > verify_${arm}.tsv
     test \$r = identical
     """

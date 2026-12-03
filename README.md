@@ -15,8 +15,9 @@ genes), empirical P with `empiricalp.R`, PC choice with `setpc.R` (lowest PC cou
 number of FDR < 0.1 genes). The original R scripts are fetched at the pinned commit and run unchanged, except:
 - `mapsv.R` is run per chromosome of the TSS windows and the outputs stacked (same result; avoids its
   quadratic loops);
-- `HYENA.R` gets a result-preserving speed patch (`bin/patch_hyena.R`; checked against the original by
-  `VERIFY_PATCH`);
+- `HYENA.R` gets a result-preserving speed patch (`bin/patch_hyena.R`: PCs tested only until enough are
+  found; genes with <3 SV or <3 no-SV donors, which the loop skips anyway, dropped up front; both output
+  files checked byte-for-byte against the original by `VERIFY_PATCH`);
 - permutations use `bin/pmt_seeded.R` (pmt_exp.R with a seed; within-batch option).
 Not run: the GTEx eQTL filter (no uniform germline genotypes). ICGC release-28 project SV calls are not used
 (their strand fields are not breakend orientations).
