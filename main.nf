@@ -195,8 +195,10 @@ process HYENA_RUN {
     cpus 1
     memory { "${params.run_mem_gb * task.attempt} GB" }
     time '24h'
-    errorStrategy { task.exitStatus in [137, 140, 143] || task.attempt < 3 ? 'retry' : 'terminate' }
-    maxRetries 3
+    // spot reclaims (exit unknown = Integer.MAX_VALUE) and OOM/kill codes are retried up to 8 attempts;
+    // other errors (e.g. a transient S3 staging crash) get 3 attempts
+    errorStrategy { (task.exitStatus in [137, 140, 143, 2147483647] && task.attempt < 8) || task.attempt < 3 ? 'retry' : 'terminate' }
+    maxRetries 8
     input:
     tuple val(gkey), val(arm), val(npc), val(chunk), val(size), val(nperm), val(flags), val(mode), path(setup), path(inputs)
     path hyena
