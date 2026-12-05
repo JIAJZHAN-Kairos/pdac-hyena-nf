@@ -10,6 +10,8 @@ Arms
 - `full_asis`: our cohort (Esvee or PCAWG consensus SVs, five RNA batches, purity + gene CN + sex), HYENA as published.
 - `full_batch`: `full_asis` plus RNA batch as a covariate (`--type`) and within-batch permutation.
 
+`--exclude_batches` (comma-separated RNA batch names) leaves batches out of the full cohort, for sensitivity runs; empty by default.
+
 Per arm: PCs 0..n (n = 10% of N, at most 20), observed and permuted runs (1000 permutations, 100 when >10,000
 genes), empirical P with `empiricalp.R`, PC choice with `setpc.R` (lowest PC count reaching 80% of the maximum
 number of FDR < 0.1 genes). The original R scripts are fetched at the pinned commit and run unchanged, except:

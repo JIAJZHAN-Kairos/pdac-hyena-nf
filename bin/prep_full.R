@@ -13,11 +13,17 @@
 #   sample_ids.txt, batch.txt (RNA id -> batch, for within-batch permutation)
 # Sample order is shuffled with a fixed seed (HYENA's normal score breaks ties by sample order).
 # Args: counts.tsv.gz sample_sheet.tsv sv_manifest.tsv cov_dir gtf.gz annot_hg38.txt pcawg_sample_sheet.tsv
-#       pcawg_donor_clinical.tsv.gz seed
+#       pcawg_donor_clinical.tsv.gz seed [batches to exclude, comma-separated (sensitivity runs)]
 suppressPackageStartupMessages(library(data.table))
 a <- commandArgs(TRUE)
 set.seed(as.integer(a[9]))
 batches <- c("local_HMF", "local_internal", "local_APGI", "icgc_paca_ca_CAWTS", "icgc_paca_au")
+if (length(a) >= 10 && nzchar(a[10])) {
+  ex <- strsplit(a[10], ",")[[1]]
+  stopifnot(all(ex %in% batches))
+  batches <- setdiff(batches, ex)
+  message("excluded batches: ", paste(ex, collapse = ", "))
+}
 
 ss <- fread(a[2]); svm <- fread(a[3]); cov <- fread(file.path(a[4], "cov_manifest.tsv"))
 svm <- svm[format %in% c("esvee", "pcawg")]

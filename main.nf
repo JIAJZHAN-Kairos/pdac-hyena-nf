@@ -103,10 +103,11 @@ process PREP_FULL {
     tuple val('full'), path('inputs'), emit: inputs
     path '*.{tsv,txt}'
     script:
+    def exarg = params.exclude_batches ? " ${params.exclude_batches}" : ''
     """
     set -euo pipefail
     prep_full.R ${counts} ${sheet} ${manifest} cov ${gtf} ${hyena}/ref/gene_annot_hg38.txt ${pcawg_ss} \\
-      ${pcawg_rna}/pcawg_donor_clinical_August2016_v6.tsv.gz ${params.seed}
+      ${pcawg_rna}/pcawg_donor_clinical_August2016_v6.tsv.gz ${params.seed}${exarg}
     mkdir -p inputs/bedpe
     cp exp.txt cna.txt purity.txt clindat.txt sample_ids.txt batch.txt donors.tsv inputs/
     tail -n +2 sample_ids.txt | cut -f2 | while read d; do cp ${bedpe}/\$d.bedpe inputs/bedpe/; done
