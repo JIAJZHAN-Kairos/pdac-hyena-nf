@@ -8,6 +8,11 @@ nextflow.enable.dsl = 2
  *   full_asis   : our cohort (Esvee / PCAWG consensus SVs, five RNA batches), purity + CN + sex, HYENA as
  *                 published (PCs only for batch, permutation across the whole cohort)
  *   full_batch  : as full_asis plus RNA batch as a covariate (HYENA --type) and within-batch permutation
+ *   full_corr   : full_batch with the corrections from the 2026-12-07 review (see README): BH FDR over all
+ *                 tested genes, CN relative to ploidy + ploidy covariate, expressed genes only, small DEL/INV
+ *                 dropped for every SV caller, random tie-breaking in normal scores, no per-gene PC exclusion,
+ *                 PC number by parallel analysis (reported next to setpc.R's rule)
+ *   full_corr_indep : full_corr without the PCAWG discovery donors of the paper (assets/)
  * Each arm: PCs 0..n (n = 10% of N, <= 20), observed + permuted runs, empirical P (empiricalp.R),
  * PC setting = lowest reaching 80% of the maximum number of FDR < 0.1 genes (setpc.R).
  * The GTEx eQTL filter (eqtl.R) is not run: no uniform germline genotypes for the cohort.
@@ -16,7 +21,7 @@ nextflow.enable.dsl = 2
 process FETCH_HYENA {
     container params.container
     cpus 1; memory '4 GB'; time '1h'
-    storeDir "${params.store}/hyena_${params.hyena_commit.take(7)}_v3"
+    storeDir "${params.store}/hyena_${params.hyena_commit.take(7)}_v4"
     output:
     path 'hyena', emit: dir
     path 'Rlib', emit: rlib
@@ -25,12 +30,14 @@ process FETCH_HYENA {
     set -euo pipefail
     wget -q -O hyena.tar.gz https://codeload.github.com/yanglab-computationalgenomics/HYENA/tar.gz/${params.hyena_commit}
     mkdir src && tar xzf hyena.tar.gz -C src
-    mkdir -p hyena/R hyena/R_fast hyena/ref
+    mkdir -p hyena/R hyena/R_fast hyena/R_corr hyena/ref
     cp src/HYENA-*/R/*.R hyena/R/
     cp src/HYENA-*/R/*.R hyena/R_fast/
+    cp src/HYENA-*/R/*.R hyena/R_corr/
+    patch_hyena_corr.R hyena/R hyena/R_corr
     cp src/HYENA-*/ref/gene_annot_hg19.txt src/HYENA-*/ref/gene_annot_hg38.txt hyena/ref/
     patch_hyena.R hyena/R/HYENA.R hyena/R_fast/HYENA.R
-    sha256sum hyena/R/*.R hyena/R_fast/HYENA.R hyena/ref/* > hyena/sha256.txt
+    sha256sum hyena/R/*.R hyena/R_fast/HYENA.R hyena/R_corr/HYENA.R hyena/R_corr/normal_score.R hyena/ref/* > hyena/sha256.txt
     wget -q -O RMThreshold.tar.gz ${params.cran}/src/contrib/RMThreshold_1.1.tar.gz
     mkdir Rlib && R CMD INSTALL -l Rlib RMThreshold.tar.gz
     # preprocessCore from conda dies with "pthread_create() is 22" in AWS Batch containers; rebuild the same
@@ -88,8 +95,11 @@ process PREP_SV {
 process PREP_FULL {
     container params.container
     cpus 2; memory '32 GB'; time '4h'
-    publishDir "${params.outdir}/inputs/full", mode: 'copy', pattern: '*.{tsv,txt}', saveAs: { it.endsWith('exp.txt') || it.endsWith('cna.txt') ? null : it }
+    tag "${key}"
+    publishDir "${params.outdir}/inputs/${key}", mode: 'copy', pattern: '*.{tsv,txt}', saveAs: { it.endsWith('exp.txt') || it.endsWith('cna.txt') ? null : it }
     input:
+    tuple val(key), val(opts)
+    path excl
     path counts
     path sheet
     path manifest
@@ -100,14 +110,15 @@ process PREP_FULL {
     path pcawg_rna
     path bedpe
     output:
-    tuple val('full'), path('inputs'), emit: inputs
+    tuple val(key), path('inputs'), emit: inputs
     path '*.{tsv,txt}'
     script:
-    def exarg = params.exclude_batches ? " ${params.exclude_batches}" : ''
+    def exarg = (params.exclude_batches || opts) ? " '${params.exclude_batches}'" : ''
+    def optarg = opts ? " ${opts} ${excl}" : ''
     """
     set -euo pipefail
     prep_full.R ${counts} ${sheet} ${manifest} cov ${gtf} ${hyena}/ref/gene_annot_hg38.txt ${pcawg_ss} \\
-      ${pcawg_rna}/pcawg_donor_clinical_August2016_v6.tsv.gz ${params.seed}${exarg}
+      ${pcawg_rna}/pcawg_donor_clinical_August2016_v6.tsv.gz ${params.seed}${exarg}${optarg}
     mkdir -p inputs/bedpe
     cp exp.txt cna.txt purity.txt clindat.txt sample_ids.txt batch.txt donors.tsv inputs/
     tail -n +2 sample_ids.txt | cut -f2 | while read d; do cp ${bedpe}/\$d.bedpe inputs/bedpe/; done
@@ -153,16 +164,19 @@ process SETUP {
     path "sv_mapped_${key}.txt.gz"
     path 'qc'
     script:
+    def corr = key.startsWith('fullc')
+    def setup_args = corr ? " R_corr '--del 1 --inv 1'" : ''
     """
     set -euo pipefail
     export R_LIBS=\$PWD/${rlib}
-    hyena_setup.sh \$PWD/${hyena} \$PWD/${hyena}/ref/${annot} \$PWD/${inputs} ${task.cpus}
+    hyena_setup.sh \$PWD/${hyena} \$PWD/${hyena}/ref/${annot} \$PWD/${inputs} ${task.cpus}${setup_args}
     arm_plan.R . ${inputs}/sample_ids.txt ${params.n_perm}
     mkdir -p setup/intermediate qc
     cp intermediate/DAT.exp.Rdata intermediate/DAT.sv_mapped_filtered_numSV.txt setup/intermediate/
     cp tss_windows.txt setup/
     gzip -c intermediate/DAT.sv_mapped_filtered_numSV.txt > sv_mapped_${key}.txt.gz
     cp -r intermediate/*.pdf intermediate/plots intermediate/*importance.txt qc/ 2>/dev/null || true
+    ${corr ? "pa_npc.R intermediate/DAT.exp.Rdata qc/pa_npc.tsv \$(cut -d' ' -f1 plan.txt)" : ''}
     """
 }
 
@@ -206,7 +220,7 @@ process HYENA_RUN {
     output:
     tuple val(gkey), val(arm), val(npc), val(chunk), path("res_${chunk}")
     script:
-    def rdir = params.fast_pc_check ? 'R_fast' : 'R'
+    def rdir = arm.startsWith('full_corr') ? 'R_corr' : (params.fast_pc_check ? 'R_fast' : 'R')
     """
     set -euo pipefail
     mkdir res_${chunk}
@@ -231,7 +245,7 @@ process COLLECT_PC {
     """
     set -euo pipefail
     mkdir obs && cp res_0/* obs/
-    collect_pc.sh \$PWD/${hyena}/R obs ${npc} \$(ls -d res_* | grep -v '^res_0\$' | sed 's|\$|/null_pvalues.txt|')
+    collect_pc.sh \$PWD/${hyena}/R obs ${npc} ${arm.startsWith('full_corr') ? 1 : 0} \$(ls -d res_* | grep -v '^res_0\$' | sed 's|\$|/null_pvalues.txt|')
     """
 }
 
@@ -268,7 +282,12 @@ workflow {
     if (want.any { it.startsWith('full') }) {
         PREP_SV(file(params.sv_manifest, checkIfExists: true), file("${B}/esvee_vcfs.tar", checkIfExists: true), pcawg_tgz,
                 file(params.chain, checkIfExists: true))
-        PREP_FULL(file(params.expr_counts, checkIfExists: true), file(params.expr_samples, checkIfExists: true),
+        variants = []
+        if (want.any { it in ['full_asis', 'full_batch'] }) variants << ['full', '']
+        if (want.contains('full_corr')) variants << ['fullc', 'relcn,minexp25']
+        if (want.contains('full_corr_indep')) variants << ['fullci', 'relcn,minexp25,indep']
+        PREP_FULL(Channel.fromList(variants), file("${projectDir}/assets/pcawg_paca_discovery_donors.txt", checkIfExists: true),
+                  file(params.expr_counts, checkIfExists: true), file(params.expr_samples, checkIfExists: true),
                   file(params.sv_manifest), cov, file(params.gtf, checkIfExists: true), hy,
                   file(params.pcawg_sample_sheet, checkIfExists: true), FETCH_PCAWG.out.dir, PREP_SV.out.bedpe)
         inputs = inputs.mix(PREP_FULL.out.inputs.map { k, d -> [k, d, 'gene_annot_hg38.txt'] })
@@ -282,10 +301,13 @@ workflow {
     arms = Channel.fromList([
         ['pcawg', 'pcawg_repro', '--pur --cn --age --sex', 'global', params.perm_chunk_pcawg],
         ['full', 'full_asis', '--pur --cn --sex', 'global', params.perm_chunk_full],
-        ['full', 'full_batch', '--pur --cn --sex --type', 'batch', params.perm_chunk_full]
+        ['full', 'full_batch', '--pur --cn --sex --type', 'batch', params.perm_chunk_full],
+        // corrected arms: --age carries tumour ploidy (see prep_full.R relcn)
+        ['fullc', 'full_corr', '--pur --cn --age --sex --type', 'batch', params.perm_chunk_full],
+        ['fullci', 'full_corr_indep', '--pur --cn --age --sex --type', 'batch', params.perm_chunk_full]
     ]).filter { want.contains(it[1]) }
     ap = arms.combine(plan, by: 0)   // key, arm, flags, mode, size, setup, inputs, npc_max, nperm
-    if (params.verify_patch) VERIFY_PATCH(ap.filter { it[1] != 'full_batch' }.map { it -> [it[1], it[2], it[5], it[6]] }, hy)
+    if (params.verify_patch) VERIFY_PATCH(ap.filter { it[1] in ['pcawg_repro', 'full_asis'] }.map { it -> [it[1], it[2], it[5], it[6]] }, hy)
     tasks = ap.flatMap { k, arm, flags, mode, size, s, i, npcmax, nperm ->
         def nch = ((nperm + size - 1).intdiv(size)) as int
         def out = []

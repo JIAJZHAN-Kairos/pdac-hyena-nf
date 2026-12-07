@@ -14,6 +14,14 @@
 # Sample order is shuffled with a fixed seed (HYENA's normal score breaks ties by sample order).
 # Args: counts.tsv.gz sample_sheet.tsv sv_manifest.tsv cov_dir gtf.gz annot_hg38.txt pcawg_sample_sheet.tsv
 #       pcawg_donor_clinical.tsv.gz seed [batches to exclude, comma-separated (sensitivity runs)]
+#       [corrected-mode options, comma-separated] [file of ICGC submitter ids to exclude]
+# Corrected-mode options (full_corr arms; all off for the published arms):
+#   relcn   : CN covariate = 2 * CN / tumour ploidy (quantile normalisation removes genome-wide ploidy, so
+#             expression follows relative, not absolute, copy number); ploidy goes into the clinical
+#             table's age column so that HYENA --age adds it as a covariate (age itself is not available)
+#   minexp25: keep genes with FPKM > 0 in at least 25% of donors
+#   indep   : drop donors whose ICGC submitter id (ICGC_####) is in the exclusion file (the PCAWG
+#             discovery donors of Yu et al.), so that the arm is independent of the paper
 suppressPackageStartupMessages(library(data.table))
 a <- commandArgs(TRUE)
 set.seed(as.integer(a[9]))
@@ -24,12 +32,23 @@ if (length(a) >= 10 && nzchar(a[10])) {
   batches <- setdiff(batches, ex)
   message("excluded batches: ", paste(ex, collapse = ", "))
 }
+opts <- if (length(a) >= 11 && nzchar(a[11])) strsplit(a[11], ",")[[1]] else character(0)
+stopifnot(all(opts %in% c("relcn", "minexp25", "indep")))
 
 ss <- fread(a[2]); svm <- fread(a[3]); cov <- fread(file.path(a[4], "cov_manifest.tsv"))
 svm <- svm[format %in% c("esvee", "pcawg")]
 cov <- cov[cn_type %in% c("purple", "pcawg")]
 ss <- ss[batch %in% batches & patient %in% svm$donor & patient %in% cov$patient]
 stopifnot(!anyDuplicated(ss$patient))
+if ("indep" %in% opts) {
+  disc <- grep("^#", readLines(a[12]), value = TRUE, invert = TRUE)
+  icgc <- regmatches(ss$col, regexpr("ICGC_[0-9]{4}", ss$col))
+  icgc_all <- rep(NA_character_, nrow(ss)); icgc_all[grepl("ICGC_[0-9]{4}", ss$col)] <- icgc
+  drop <- !is.na(icgc_all) & icgc_all %in% disc
+  message("indep: dropped ", sum(drop), " PCAWG discovery donors")
+  fwrite(data.table(patient = ss$patient[drop], icgc = icgc_all[drop], batch = ss$batch[drop]), "indep_dropped.tsv", sep = "\t")
+  ss <- ss[!drop]
+}
 cov <- cov[match(ss$patient, patient)]
 
 ## annotation, gene lengths
@@ -57,6 +76,11 @@ keep <- keep[keep %in% len$symbol]
 keep <- keep[an1$ensg[match(keep, an1$gene_name)] == len$ensg[match(keep, len$symbol)]]
 fpkm <- mat[keep, , drop = FALSE] / (len$len[match(keep, len$symbol)] / 1e3)
 fpkm <- sweep(fpkm, 2, lib / 1e6, "/")
+if ("minexp25" %in% opts) {
+  ok <- rowMeans(fpkm > 0) >= 0.25
+  message("minexp25: kept ", sum(ok), " of ", length(ok), " genes")
+  fpkm <- fpkm[ok, , drop = FALSE]; keep <- keep[ok]
+}
 rna_id <- paste0(ss$patient, "R")
 colnames(fpkm) <- rna_id
 ord <- sample(seq_len(ncol(fpkm)))
@@ -69,7 +93,7 @@ fwrite(ex, "exp.txt", sep = "\t")
 pur <- list(); cnl <- list()
 for (i in which(cov$cn_type == "purple")) {
   s <- cov$cn_key[i]; p <- fread(file.path(a[4], "purple_purity", paste0(s, ".purple.purity.tsv")))
-  pur[[i]] <- data.table(patient = cov$patient[i], purity = p$purity,
+  pur[[i]] <- data.table(patient = cov$patient[i], purity = p$purity, ploidy = p$ploidy,
                          sex = fifelse(grepl("^MALE", p$gender), "male", fifelse(p$gender == "FEMALE", "female", NA_character_)))
   x <- fread(file.path(a[4], "purple_cnv_gene", paste0(s, ".purple.cnv.gene.tsv")), select = c("gene", "minCopyNumber", "maxCopyNumber"))
   cnl[[i]] <- x[, .(patient = cov$patient[i], symbol = gene, cn = pmax((minCopyNumber + maxCopyNumber) / 2, 0))]
@@ -80,7 +104,7 @@ if (length(pc)) {
   for (i in pc) {
     r <- pp[samplename == cov$cn_key[i]]
     stopifnot(nrow(r) == 1)
-    pur[[i]] <- data.table(patient = cov$patient[i], purity = r$purity, sex = NA_character_)
+    pur[[i]] <- data.table(patient = cov$patient[i], purity = r$purity, ploidy = r$ploidy, sex = NA_character_)
   }
   f <- file.path(a[4], "pcawg", "all_samples.consensus_CN.by_gene.170214.txt.gz")
   hdr <- names(fread(cmd = paste("gzip -dc", shQuote(f), "| head -1")))
@@ -120,6 +144,11 @@ cm <- sapply(ss$patient, function(d) {
   for (ch in unique(pos$chr)) { j <- which(pos$chr == ch); out[j] <- nearest_fill(pos$tss[j], v[j]) }
   out
 })
+if ("relcn" %in% opts) {
+  pl <- pur$ploidy[match(ss$patient, pur$patient)]
+  stopifnot(!anyNA(pl), all(pl > 0))
+  cm <- sweep(cm, 2, 2 / pl, "*")
+}
 cmat <- data.table(gene_id = pos$gene_id, round(cm, 3))
 setnames(cmat, c("gene_id", ss$patient))
 fwrite(cmat, "cna.txt", sep = "\t")
@@ -127,13 +156,14 @@ n_direct <- cn[gene_id %in% gid, .N]
 
 pur <- pur[match(ss$patient, patient)]
 fwrite(pur[, .(samplename = patient, purity)], "purity.txt", sep = "\t")
-fwrite(data.table(submitter_donor_id = ss$patient, donor_sex = pur$sex, donor_age_at_diagnosis = NA_real_,
+fwrite(data.table(submitter_donor_id = ss$patient, donor_sex = pur$sex,
+                  donor_age_at_diagnosis = if ("relcn" %in% opts) round(pur$ploidy, 3) else NA_real_,
                   cancer_type = ss$batch), "clindat.txt", sep = "\t", na = "NA")
 fwrite(data.table(submitter_donor_id = ss$patient, aliquot_id_wgs = ss$patient, aliquot_id_wgs_norm = ss$patient,
                   aliquot_id_rnaseq = rna_id), "sample_ids.txt", sep = "\t")
 fwrite(data.table(aliquot_id_rnaseq = rna_id, batch = ss$batch), "batch.txt", sep = "\t")
 fwrite(data.table(patient = ss$patient, rna_id, batch = ss$batch, sv_format = svm$format[match(ss$patient, svm$donor)],
-                  cn_type = cov$cn_type, purity = pur$purity, sex = pur$sex, libsize = lib[ord]), "donors.tsv", sep = "\t")
+                  cn_type = cov$cn_type, purity = pur$purity, ploidy = pur$ploidy, sex = pur$sex, libsize = lib[ord]), "donors.tsv", sep = "\t")
 S <- data.table(item = c("donors", "genes_expression", "cn_values_direct", "cn_cells_total", "sex_missing"),
                 value = c(nrow(ss), length(gid), n_direct, length(cm), sum(is.na(pur$sex))))
 fwrite(S, "prep_summary.tsv", sep = "\t"); print(S)

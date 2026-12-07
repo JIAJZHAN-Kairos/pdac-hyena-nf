@@ -4,9 +4,12 @@
 # mapsv.R is run once per chromosome of the TSS windows (every BEDPE each time) and the per-chromosome
 # outputs are stacked. mapsv.R only joins breakpoints to windows and collapses per gene, so the result is
 # the same as one genome-wide call; the split avoids its quadratic loops over all SV-gene pairs.
-# Usage: hyena_setup.sh <hyena_dir> <annot> <inputs_dir> <threads>
+# Usage: hyena_setup.sh <hyena_dir> <annot> <inputs_dir> <threads> [R subdir, default R] [extra mapsv.R args]
+# Corrected arms: R_corr (random tie-breaking in normal_score.R) and "--del 1 --inv 1" (drop DEL and INV
+# < 10 kb as HYENA already does for DUP, so that Esvee and PCAWG consensus calls are filtered alike).
 set -euo pipefail
-H=$1; ANNOT=$2; IN=$3; T=${4:-4}
+H0=$1; ANNOT=$2; IN=$3; T=${4:-4}; RD=${5:-R}; MX=${6:-}
+H=$(mktemp -d); ln -s $H0/$RD $H/R
 mkdir -p intermediate/mapsv_chr logs
 Rscript $H/R/calc_wind.R -r $ANNOT -w tss_windows.txt > logs/calc_wind.log 2>&1 || { tail -n 30 logs/calc_wind.log >&2; exit 1; }
 # one window file per chromosome that has breakpoints in at least one donor
@@ -21,7 +24,7 @@ done < chroms.txt
 # chromosome is rerun with --ingene 0, which gives the same pairs. Recorded in mapsv_ingene0.txt.
 run_chr() {
   c=$1
-  args="-r intermediate/mapsv_chr/win_$c.txt -i $IN/sample_ids.txt -b $IN/bedpe/ -w intermediate/mapsv_chr/out_$c/ -x C$c"
+  args="-r intermediate/mapsv_chr/win_$c.txt -i $IN/sample_ids.txt -b $IN/bedpe/ -w intermediate/mapsv_chr/out_$c/ -x C$c $MX"
   if ! Rscript $H/R/mapsv.R $args > logs/mapsv_$c.log 2>&1; then
     if grep -q "Removing gene body SVs" logs/mapsv_$c.log && grep -q "invalid argument to unary operator" logs/mapsv_$c.log; then
       echo "$c" >> mapsv_ingene0.txt
@@ -31,7 +34,7 @@ run_chr() {
     fi
   fi
 }
-export -f run_chr; export H IN
+export -f run_chr; export H IN MX
 : > mapsv_failed.txt; : > mapsv_ingene0.txt
 xargs -a chroms.txt -P $T -I{} bash -c 'run_chr {}'
 Rscript $(dirname $0)/stack_mapsv.R chroms.txt mapsv_failed.txt $IN/sample_ids.txt intermediate/DAT.sv_mapped_filtered_numSV.txt
