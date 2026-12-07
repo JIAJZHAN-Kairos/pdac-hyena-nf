@@ -170,7 +170,7 @@ process SETUP {
     set -euo pipefail
     export R_LIBS=\$PWD/${rlib}
     hyena_setup.sh \$PWD/${hyena} \$PWD/${hyena}/ref/${annot} \$PWD/${inputs} ${task.cpus}${setup_args}
-    arm_plan.R . ${inputs}/sample_ids.txt ${params.n_perm}
+    arm_plan.R . ${inputs}/sample_ids.txt ${params.n_perm} ${params.fcutoff}
     mkdir -p setup/intermediate qc
     cp intermediate/DAT.exp.Rdata intermediate/DAT.sv_mapped_filtered_numSV.txt setup/intermediate/
     cp tss_windows.txt setup/
@@ -223,6 +223,7 @@ process HYENA_RUN {
     def rdir = arm.startsWith('full_corr') ? 'R_corr' : (params.fast_pc_check ? 'R_fast' : 'R')
     """
     set -euo pipefail
+    export HYENA_F=${params.fcutoff}
     mkdir res_${chunk}
     hyena_task.sh \$PWD/${hyena}/${rdir} \$PWD/${setup} \$PWD/${inputs} ${npc} ${chunk} ${size} ${nperm} ${mode} ${flags}
     if [ ${chunk} -eq 0 ]; then cp out/*_posEstimate.txt out/*_negEstimate.txt hyena_obs.log res_${chunk}/; else cp null_pvalues.txt res_${chunk}/; fi

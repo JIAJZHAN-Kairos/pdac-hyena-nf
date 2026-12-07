@@ -12,6 +12,7 @@ Arms
 
 - `full_corr`: `full_batch` with corrections after an external review (2026-12-07): BH FDR over all tested genes (HYENA's BH over positive-estimate genes with halved P is ~2× anti-conservative; HYENA's value kept as `p.emp.fdr.hyena`), CN covariate relative to ploidy (2·CN/ploidy) with ploidy as a covariate (carried in the age slot, `--age`), genes with FPKM > 0 in ≥ 25% of donors, DEL and INV < 10 kb dropped as HYENA already does for DUP (same filter for Esvee and PCAWG calls), random tie-breaking in the normal-score transform, no per-gene exclusion of PCs, and the number of PCs set in advance by parallel analysis (`setup/*/qc/pa_npc.tsv`; setpc.R is still reported).
   `--corr_mapsv_args` sets the corrected arms' SV size filter (default `--del 1 --inv 1`; `''` keeps HYENA's default, which drops only DUP < 10 kb; e.g. `--del 1 --dels 1000 --inv 1 --invs 1000 --dups 1000` for 1 kb).
+  `--fcutoff` sets HYENA's minimum SV frequency (`-f`, %; default 5 as published).
 - `full_corr_indep`: `full_corr` without the 75 PCAWG discovery donors of Yu et al. (`assets/pcawg_paca_discovery_donors.txt`).
 
 `--exclude_batches` (comma-separated RNA batch names) leaves batches out of the full cohort, for sensitivity runs; empty by default.
