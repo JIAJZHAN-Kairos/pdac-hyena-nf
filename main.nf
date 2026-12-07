@@ -165,7 +165,7 @@ process SETUP {
     path 'qc'
     script:
     def corr = key.startsWith('fullc')
-    def setup_args = corr ? " R_corr '--del 1 --inv 1'" : ''
+    def setup_args = corr ? " R_corr '${params.corr_mapsv_args}'" : ''
     """
     set -euo pipefail
     export R_LIBS=\$PWD/${rlib}
